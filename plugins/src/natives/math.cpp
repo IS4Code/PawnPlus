@@ -8,6 +8,7 @@
 #include "modules/variants.h"
 #include "modules/guards.h"
 #include "modules/containers.h"
+#include "utils/optional.h"
 
 #include <limits>
 #include <random>
@@ -288,17 +289,27 @@ namespace Natives
 
 	namespace generators
 	{
-		thread_local std::default_random_engine library_default(default_seed());
-		thread_local std::mt19937 mt19937(default_seed());
-		thread_local std::mt19937_64 mt19937_64(default_seed());
-		thread_local std::minstd_rand0 minstd_rand0(default_seed());
-		thread_local std::minstd_rand minstd_rand(default_seed());
-		thread_local std::ranlux24_base ranlux24_base(default_seed());
-		thread_local std::ranlux48_base ranlux48_base(default_seed());
-		thread_local std::ranlux24 ranlux24(default_seed());
-		thread_local std::ranlux48 ranlux48(default_seed());
-		thread_local std::knuth_b knuth_b(default_seed());
-		thread_local std::random_device random_device;
+		template <class Engine>
+		static Engine &get(aux::optional<cell> seed)
+		{
+			bool created = false;
+			static thread_local Engine engine([&]()
+			{
+				created = true;
+				return seed.has_value() ? Engine(seed.value()) : Engine(default_seed());
+			}());
+			if(seed.has_value() && !created)
+			{
+				engine.seed(seed.value());
+			}
+			return engine;
+		}
+
+		static std::random_device &random_device()
+		{
+			static thread_local std::random_device device;
+			return device;
+		}
 	}
 
 	enum class generator_type
@@ -326,33 +337,39 @@ namespace Natives
 	}
 
 	template <typename Func, typename... Args>
-	static auto generator_pick(Func selector, Args&&... args) -> decltype(selector(generators::mt19937, std::forward<Args>(args)...))
+	static auto generator_pick_seeded(aux::optional<cell> seed, Func selector, Args&&... args) -> decltype(selector(generators::random_device(), std::forward<Args>(args)...))
 	{
 		switch(current_generator_type)
 		{
 			case generator_type::mt19937:
-				return selector(generators::mt19937, std::forward<Args>(args)...);
+				return selector(generators::get<std::mt19937>(seed), std::forward<Args>(args)...);
 			case generator_type::mt19937_64:
-				return selector(generators::mt19937_64, std::forward<Args>(args)...);
+				return selector(generators::get<std::mt19937_64>(seed), std::forward<Args>(args)...);
 			case generator_type::minstd_rand0:
-				return selector(generators::minstd_rand0, std::forward<Args>(args)...);
+				return selector(generators::get<std::minstd_rand0>(seed), std::forward<Args>(args)...);
 			case generator_type::minstd_rand:
-				return selector(generators::minstd_rand, std::forward<Args>(args)...);
+				return selector(generators::get<std::minstd_rand>(seed), std::forward<Args>(args)...);
 			case generator_type::ranlux24_base:
-				return selector(generators::ranlux24_base, std::forward<Args>(args)...);
+				return selector(generators::get<std::ranlux24_base>(seed), std::forward<Args>(args)...);
 			case generator_type::ranlux48_base:
-				return selector(generators::ranlux48_base, std::forward<Args>(args)...);
+				return selector(generators::get<std::ranlux48_base>(seed), std::forward<Args>(args)...);
 			case generator_type::ranlux24:
-				return selector(generators::ranlux24, std::forward<Args>(args)...);
+				return selector(generators::get<std::ranlux24>(seed), std::forward<Args>(args)...);
 			case generator_type::ranlux48:
-				return selector(generators::ranlux48, std::forward<Args>(args)...);
+				return selector(generators::get<std::ranlux48>(seed), std::forward<Args>(args)...);
 			case generator_type::knuth_b:
-				return selector(generators::knuth_b, std::forward<Args>(args)...);
+				return selector(generators::get<std::knuth_b>(seed), std::forward<Args>(args)...);
 			case generator_type::random_device:
-				return selector(generators::random_device, std::forward<Args>(args)...);
+				return selector(generators::random_device(), std::forward<Args>(args)...);
 			default:
-				return selector(generators::library_default, std::forward<Args>(args)...);
+				return selector(generators::get<std::default_random_engine>(seed), std::forward<Args>(args)...);
 		}
+	}
+
+	template <typename Func, typename... Args>
+	static auto generator_pick(Func selector, Args&&... args) -> decltype(generator_pick_seeded(aux::optional<cell>(), selector, std::forward<Args>(args)...))
+	{
+		return generator_pick_seeded(aux::optional<cell>(), selector, std::forward<Args>(args)...);
 	}
 	
 	template <typename Wide, typename UInt>
@@ -400,22 +417,22 @@ namespace Natives
 
 	struct rand_seeder
 	{
-		void operator()(std::random_device &g, cell) const
+		void operator()(std::random_device &g) const
 		{
 			amx_LogicError(errors::operation_not_supported, "generator");
 		}
 
 		template <typename Generator>
-		void operator()(Generator &g, cell seed) const
+		void operator()(Generator &g) const
 		{
-			g.seed(seed);
+			// already seeded by generator_pick_seeded
 		}
 	};
 	
 	// native math_random_seed(seed);
 	AMX_DEFINE_NATIVE_TAG(math_random_seed, 1, cell)
 	{
-		generator_pick(rand_seeder(), params[1]);
+		generator_pick_seeded(params[1], rand_seeder());
 		return 1;
 	}
 
