@@ -213,7 +213,11 @@ namespace Hooks
 	{
 		if(amx && (amx->flags & AMX_FLAG_BROWSE) == 0)
 		{
-			return amx_ExecContext(amx, retval, index, false, nullptr);
+			if(!events::any_post_callbacks())
+			{
+				return amx_ExecContext(amx, retval, index, false, nullptr);
+			}
+			return amx_ExecPublic(amx, retval, index, false, nullptr);
 		}
 		return base_func(amx, retval, index);
 	}

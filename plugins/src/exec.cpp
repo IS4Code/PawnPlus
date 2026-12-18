@@ -92,7 +92,28 @@ int AMXAPI amx_on_debug(AMX *amx)
 	return AMX_ERR_NONE;
 }
 
-int AMXAPI amx_ExecContext(AMX *amx, cell *retval, int index, bool restore, amx::reset *reset, bool forked)
+// amx_ExecContext followed by handler_after handlers
+int AMXAPI amx_ExecPublic(AMX *amx, cell *retval, int index, bool restore, amx::reset *reset)
+{
+	if(!events::any_post_callbacks() || index == AMX_EXEC_CONT)
+	{
+		return amx_ExecContext(amx, retval, index, restore, reset);
+	}
+
+	// set by invoke_callbacks when the public has post handlers and no handler stopped it
+	std::vector<cell> args;
+	cell result = retval ? *retval : 0;
+	bool post = false;
+	int err = amx_ExecContext(amx, &result, index, restore, reset, false, &post, &args);
+	if(post && err == AMX_ERR_NONE)
+	{
+		events::invoke_post_callbacks(amx, index, args, &result);
+	}
+	if(retval) *retval = result;
+	return err;
+}
+
+int AMXAPI amx_ExecContext(AMX *amx, cell *retval, int index, bool restore, amx::reset *reset, bool forked, bool *post, std::vector<cell> *args)
 {
 	if(!enableExecHook)
 	{
@@ -112,7 +133,7 @@ int AMXAPI amx_ExecContext(AMX *amx, cell *retval, int index, bool restore, amx:
 			return logerror(amx, AMX_ERR_GENERAL, "[PawnPlus] native recursion depth %d too high (limit is %d, use pp_max_recursion to increase it)", amx::context_level, maxRecursionLevel);
 		}
 
-		if(events::invoke_callbacks(amx, index, retval)) return amx->error;
+		if(events::invoke_callbacks(amx, index, retval, post, args)) return amx->error;
 
 		if(!forked)
 		{

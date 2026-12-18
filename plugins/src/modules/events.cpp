@@ -6,6 +6,7 @@
 #include "objects/stored_param.h"
 #include "utils/optional.h"
 
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -23,6 +24,12 @@ class event_info
 public:
 	event_info(cell flags, AMX *amx, const char *function, const char *format, const cell *args, size_t numargs);
 	bool invoke(AMX *amx, cell *retval, cell id);
+	void invoke_post(AMX *amx, const std::vector<cell> &args, cell *retval, cell id);
+
+	bool is_post() const
+	{
+		return (flags & 16) != 0;
+	}
 };
 
 class callback_info
@@ -40,32 +47,48 @@ public:
 	void invoke(AMX *amx, cell *retval);
 };
 
+std::atomic<size_t> events::total_post{0};
+
 class event_list
 {
 	int nested_level = 0;
 	std::vector<std::unique_ptr<event_info>> handlers;
 	// handler_add_first during iteration, inserted when it ends
 	std::vector<std::unique_ptr<event_info>> pending_front;
-
+	size_t num_post = 0;
 
 public:
 	event_list() noexcept = default;
 
-	event_list(event_list &&obj) noexcept : nested_level(obj.nested_level), handlers(std::move(obj.handlers)), pending_front(std::move(obj.pending_front))
+	event_list(event_list &&obj) noexcept : nested_level(obj.nested_level), handlers(std::move(obj.handlers)), pending_front(std::move(obj.pending_front)), num_post(obj.num_post)
 	{
+		obj.num_post = 0;
+	}
 
+	~event_list()
+	{
+		events::total_post -= num_post;
 	}
 
 	event_list &operator=(event_list &&obj) noexcept
 	{
+		if(this == &obj) return *this;
 		nested_level = obj.nested_level;
 		handlers = std::move(obj.handlers);
 		pending_front = std::move(obj.pending_front);
+		events::total_post -= num_post;
+		num_post = obj.num_post;
+		obj.num_post = 0;
 		return *this;
 	}
 
 	std::vector<std::unique_ptr<event_info>>::iterator erase(std::vector<std::unique_ptr<event_info>>::iterator it)
 	{
+		if(*it && (*it)->is_post())
+		{
+			--num_post;
+			--events::total_post;
+		}
 		if(nested_level == 0)
 		{
 			return handlers.erase(it);
@@ -85,6 +108,11 @@ public:
 		return handlers.size();
 	}
 
+	bool has_post() const
+	{
+		return num_post > 0;
+	}
+
 	std::vector<std::unique_ptr<event_info>>::iterator begin()
 	{
 		return handlers.begin();
@@ -97,6 +125,11 @@ public:
 
 	void push_front(std::unique_ptr<event_info> &&obj)
 	{
+		if(obj->is_post())
+		{
+			++num_post;
+			++events::total_post;
+		}
 		if(nested_level == 0)
 		{
 			handlers.insert(handlers.begin(), std::move(obj));
@@ -119,6 +152,11 @@ public:
 		{
 			if(it->get() == ptr)
 			{
+				if(ptr->is_post())
+				{
+					--num_post;
+					--events::total_post;
+				}
 				pending_front.erase(it);
 				return true;
 			}
@@ -128,6 +166,11 @@ public:
 
 	void push_back(std::unique_ptr<event_info> &&obj)
 	{
+		if(obj->is_post())
+		{
+			++num_post;
+			++events::total_post;
+		}
 		handlers.push_back(std::move(obj));
 	}
 
@@ -185,6 +228,26 @@ amx_info &get_info(AMX *amx, amx::object &obj)
 {
 	obj = amx::load_lock(amx);
 	return obj->get_extra<amx_info>();
+}
+
+event_list *find_list(amx_info &info, int index)
+{
+	if(index >= 0)
+	{
+		auto &callback_handlers = info.callback_handlers;
+		if(static_cast<size_t>(index) < callback_handlers.size())
+		{
+			return &callback_handlers[index];
+		}
+	}else{
+		auto &callback_handlers_negative = info.callback_handlers_negative;
+		auto it = callback_handlers_negative.find(index);
+		if(it != callback_handlers_negative.end())
+		{
+			return &it->second;
+		}
+	}
+	return nullptr;
 }
 
 namespace events
@@ -246,7 +309,7 @@ namespace events
 		return false;
 	}
 
-	bool invoke_callbacks(AMX *amx, int index, cell *retval)
+	bool invoke_callbacks(AMX *amx, int index, cell *retval, bool *post, std::vector<cell> *args)
 	{
 		amx::object obj;
 		auto &info = get_info(amx, obj);
@@ -273,13 +336,25 @@ namespace events
 			for(size_t i = 0; i < size; i++)
 			{
 				auto &handler = (*list)[i];
-				if(handler)
+				if(handler && !handler->is_post())
 				{
 					if(handler->invoke(amx, retval, reinterpret_cast<cell>(handler.get())))
 					{
 						return true;
 					}
 				}
+			}
+		}
+
+		if(post && list && list->has_post())
+		{
+			*post = true;
+			// after handler_args handlers changed them
+			int params = amx->paramcount;
+			if(args && params > 0 && params * sizeof(cell) <= static_cast<ucell>(amx->stp - amx->stk))
+			{
+				auto stk = reinterpret_cast<cell*>(amx_GetData(amx) + amx->stk);
+				args->assign(stk, stk + params);
 			}
 		}
 
@@ -294,6 +369,23 @@ namespace events
 		}
 
 		return false;
+	}
+
+	void invoke_post_callbacks(AMX *amx, int index, const std::vector<cell> &args, cell *retval)
+	{
+		amx::object obj;
+		auto list = find_list(get_info(amx, obj), index);
+		if(!list) return;
+		event_list::level_guard guard(*list);
+		auto size = list->size();
+		for(size_t i = 0; i < size; i++)
+		{
+			auto &handler = (*list)[i];
+			if(handler && handler->is_post())
+			{
+				handler->invoke_post(amx, args, retval, reinterpret_cast<cell>(handler.get()));
+			}
+		}
 	}
 }
 
@@ -434,6 +526,54 @@ bool event_info::invoke(AMX *amx, cell *retval, cell id)
 		return true;
 	}
 	return false;
+}
+
+// errors are reported but not propagated, like in pre handlers
+void event_info::invoke_post(AMX *amx, const std::vector<cell> &args, cell *retval, cell id)
+{
+	int index;
+	if(!handler_index(amx, index)) return;
+
+	cell old_stk = amx->stk, old_hea = amx->hea;
+	int old_paramcount = amx->paramcount, old_error = amx->error;
+	amx->paramcount = 0;
+	try{
+		for(auto it = args.rbegin(); it != args.rend(); it++)
+		{
+			amx_Push(amx, *it);
+		}
+
+		cell *retarg = nullptr;
+		if(flags & 1)
+		{
+			cell retaddr;
+			amx_AllotSafe(amx, 1, &retaddr, &retarg);
+			amx_Push(amx, retaddr);
+			*retarg = retval ? *retval : 0;
+		}
+
+		for(auto it = arg_values.rbegin(); it != arg_values.rend(); it++)
+		{
+			it->push(amx, id);
+		}
+
+		cell ignored;
+		int err = amx_Exec(amx, &ignored, index);
+		if(err != AMX_ERR_NONE)
+		{
+			logprintf("[PawnPlus] Callback handler %s failed (error %d: %s).", handler.c_str(), err, amx::StrError(err));
+		}else if(retarg && retval)
+		{
+			*retval = *retarg;
+		}
+	}catch(const errors::amx_error &err)
+	{
+		logprintf("[PawnPlus] Callback handler %s could not be called (error %d).", handler.c_str(), err.code);
+	}
+	amx->stk = old_stk;
+	amx->hea = old_hea;
+	amx->paramcount = old_paramcount;
+	amx->error = old_error;
 }
 
 int events::new_callback(const char *callback, AMX *amx, expression_ptr &&default_action)

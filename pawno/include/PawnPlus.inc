@@ -212,6 +212,7 @@ enum handler_flags
     handler_args = 2,
     handler_inverted_return = 4,
     handler_add_first = 8,
+    handler_after = 16,
 }
 
 const Guard:INVALID_GUARD = Guard:0;

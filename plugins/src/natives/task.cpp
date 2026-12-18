@@ -460,7 +460,7 @@ namespace Natives
 		reset.context.get_extra<tasks::extra>().bound_task = task;
 
 		cell result = 1;
-		amx_ExecContext(amx, &result, pubindex, true, &reset);
+		amx_ExecPublic(amx, &result, pubindex, true, &reset);
 		amx->error = AMX_ERR_NONE;
 		return result;
 	}
@@ -709,7 +709,7 @@ namespace Natives
 					amx::reset reset(amx, false);
 					reset.context.get_extra<tasks::extra>().bound_task = bound;
 
-					amx_ExecContext(amx, &retval, index, true, &reset);
+					amx_ExecPublic(amx, &retval, index, true, &reset);
 				}else{
 					amx_Exec(amx, &retval, index);
 				}
