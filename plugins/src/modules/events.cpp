@@ -7,6 +7,7 @@
 #include "utils/optional.h"
 
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <vector>
 #include <unordered_map>
@@ -43,12 +44,14 @@ class event_list
 {
 	int nested_level = 0;
 	std::vector<std::unique_ptr<event_info>> handlers;
+	// handler_add_first during iteration, inserted when it ends
+	std::vector<std::unique_ptr<event_info>> pending_front;
 
 
 public:
 	event_list() noexcept = default;
 
-	event_list(event_list &&obj) noexcept : nested_level(obj.nested_level), handlers(std::move(obj.handlers))
+	event_list(event_list &&obj) noexcept : nested_level(obj.nested_level), handlers(std::move(obj.handlers)), pending_front(std::move(obj.pending_front))
 	{
 
 	}
@@ -57,6 +60,7 @@ public:
 	{
 		nested_level = obj.nested_level;
 		handlers = std::move(obj.handlers);
+		pending_front = std::move(obj.pending_front);
 		return *this;
 	}
 
@@ -93,7 +97,33 @@ public:
 
 	void push_front(std::unique_ptr<event_info> &&obj)
 	{
-		handlers.insert(handlers.begin(), std::move(obj));
+		if(nested_level == 0)
+		{
+			handlers.insert(handlers.begin(), std::move(obj));
+		}else{
+			pending_front.push_back(std::move(obj));
+		}
+	}
+
+	bool remove(event_info *ptr)
+	{
+		for(auto it = handlers.begin(); it != handlers.end(); it++)
+		{
+			if(it->get() == ptr)
+			{
+				erase(it);
+				return true;
+			}
+		}
+		for(auto it = pending_front.begin(); it != pending_front.end(); it++)
+		{
+			if(it->get() == ptr)
+			{
+				pending_front.erase(it);
+				return true;
+			}
+		}
+		return false;
 	}
 
 	void push_back(std::unique_ptr<event_info> &&obj)
@@ -123,6 +153,11 @@ public:
 				{
 					return ptr == nullptr;
 				}).base(), list.handlers.end());
+				for(auto &ptr : list.pending_front)
+				{
+					list.handlers.insert(list.handlers.begin(), std::move(ptr));
+				}
+				list.pending_front.clear();
 			}
 		}
 	};
@@ -131,7 +166,8 @@ public:
 class amx_info : public amx::extra
 {
 public:
-	std::vector<event_list> callback_handlers;
+	// a deque, growing must not move lists being iterated
+	std::deque<event_list> callback_handlers;
 	std::unordered_map<int, event_list> callback_handlers_negative;
 	std::unordered_map<cell, int> handler_ids;
 
@@ -204,16 +240,8 @@ namespace events
 			}else{
 				list = &info.callback_handlers_negative[index];
 			}
-			for(auto it = list->begin(); it != list->end(); it++)
-			{
-				if(it->get() == ptr)
-				{
-					list->erase(it);
-					handler_ids.erase(hit);
-					return true;
-				}
-			}
 			handler_ids.erase(hit);
+			return list->remove(ptr);
 		}
 		return false;
 	}
