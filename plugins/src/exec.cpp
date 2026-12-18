@@ -14,6 +14,7 @@
 
 #include <cstring>
 #include <limits>
+#include <vector>
 
 int maxRecursionLevel = std::numeric_limits<int>::max();
 
@@ -105,6 +106,11 @@ int AMXAPI amx_ExecContext(AMX *amx, cell *retval, int index, bool restore, amx:
 	bool restore_context = false;
 	AMX_DEBUG old_debug;
 	bool restore_debug = false;
+
+	int public_index = index;
+	bool post = false;
+	std::vector<cell> post_args;
+
 	if(main_thread)
 	{
 		if(amx::context_level >= maxRecursionLevel)
@@ -112,7 +118,17 @@ int AMXAPI amx_ExecContext(AMX *amx, cell *retval, int index, bool restore, amx:
 			return logerror(amx, AMX_ERR_GENERAL, "[PawnPlus] native recursion depth %d too high (limit is %d, use pp_max_recursion to increase it)", amx::context_level, maxRecursionLevel);
 		}
 
-		if(events::invoke_callbacks(amx, index, retval)) return amx->error;
+		if(events::invoke_callbacks(amx, index, retval, false)) return amx->error;
+
+		if(!forked && index != AMX_EXEC_CONT && events::has_post_callbacks(amx, index))
+		{
+			post = true;
+			// preserve arguments
+			if(auto args = amx_GetArgs(amx))
+			{
+				post_args.assign(args, args + amx->paramcount);
+			}
+		}
 
 		if(!forked)
 		{
@@ -739,6 +755,11 @@ int AMXAPI amx_ExecContext(AMX *amx, cell *retval, int index, bool restore, amx:
 		{
 			Threads::ResumeThreads(amx);
 		}
+	}
+
+	if(post)
+	{
+		events::invoke_callbacks(amx, public_index, retval, true, &post_args);
 	}
 	return ret;
 }

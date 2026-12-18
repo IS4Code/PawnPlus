@@ -165,6 +165,16 @@ unsigned char *amx_GetData(AMX *amx)
 	return reinterpret_cast<unsigned char*>(addr);
 }
 
+cell *amx_GetArgs(AMX *amx)
+{
+	int params = amx->paramcount;
+	if(params < 0 || params * sizeof(cell) > static_cast<ucell>(amx->stp - amx->stk))
+	{
+		return nullptr;
+	}
+	return reinterpret_cast<cell*>(amx_GetData(amx) + amx->stk);
+}
+
 int public_min_index = -1;
 bool use_funcidx = false;
 bool disable_public_warning = false;

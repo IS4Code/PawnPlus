@@ -23,6 +23,11 @@ class event_info
 public:
 	event_info(cell flags, AMX *amx, const char *function, const char *format, const cell *args, size_t numargs);
 	bool invoke(AMX *amx, cell *retval, cell id);
+
+	bool is_post() const
+	{
+		return (flags & 16) != 0;
+	}
 };
 
 class callback_info
@@ -131,6 +136,24 @@ public:
 		handlers.push_back(std::move(obj));
 	}
 
+	bool invoke(AMX *amx, cell *retval)
+	{
+		level_guard guard(*this);
+		auto size = handlers.size();
+		for(size_t i = 0; i < size; i++)
+		{
+			auto &handler = handlers[i];
+			if(handler)
+			{
+				if(handler->invoke(amx, retval, reinterpret_cast<cell>(handler.get())))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	class level_guard
 	{
 		event_list &list;
@@ -163,12 +186,50 @@ public:
 	};
 };
 
+class event_lists
+{
+	std::deque<event_list> lists;
+	std::unordered_map<int, event_list> lists_negative;
+
+public:
+	event_list *find(int index)
+	{
+		if(index >= 0)
+		{
+			if(static_cast<size_t>(index) < lists.size())
+			{
+				return &lists[index];
+			}
+		}else{
+			auto it = lists_negative.find(index);
+			if(it != lists_negative.end())
+			{
+				return &it->second;
+			}
+		}
+		return nullptr;
+	}
+
+	event_list &get(int index)
+	{
+		if(index >= 0)
+		{
+			if(static_cast<size_t>(index) >= lists.size())
+			{
+				lists.resize(index + 1);
+			}
+			return lists[index];
+		}else{
+			return lists_negative[index];
+		}
+	}
+};
+
 class amx_info : public amx::extra
 {
 public:
-	// a deque, growing must not move lists being iterated
-	std::deque<event_list> callback_handlers;
-	std::unordered_map<int, event_list> callback_handlers_negative;
+	event_lists callback_handlers;
+	event_lists callback_handlers_post;
 	std::unordered_map<cell, int> handler_ids;
 
 	std::vector<callback_info> custom_callbacks;
@@ -198,26 +259,14 @@ namespace events
 			amx_FormalError(errors::func_not_found, "public", callback);
 		}
 		auto &info = get_info(amx, obj);
-		event_list *list;
-		if(index >= 0)
-		{
-			auto &callback_handlers = info.callback_handlers;
-			if(static_cast<size_t>(index) >= callback_handlers.size())
-			{
-				callback_handlers.resize(index + 1);
-			}
-			list = &callback_handlers[index];
-		}else{
-			// a negative index may be provided by some plugins
-			list = &info.callback_handlers_negative[index];
-		}
+		auto &list = (flags & 16 ? info.callback_handlers_post : info.callback_handlers).get(index);
 		auto ptr = std::unique_ptr<event_info>(new event_info(flags, amx, function, format, params, numargs));
 		cell id = reinterpret_cast<cell>(ptr.get());
 		if(flags & 8)
 		{
-			list->push_front(std::move(ptr));
+			list.push_front(std::move(ptr));
 		}else{
-			list->push_back(std::move(ptr));
+			list.push_back(std::move(ptr));
 		}
 		info.handler_ids[id] = index;
 		return id;
@@ -232,68 +281,74 @@ namespace events
 		auto hit = handler_ids.find(id);
 		if(hit != handler_ids.end())
 		{
-			int index = hit->second;
-			event_list *list;
-			if(index >= 0)
-			{
-				list = &info.callback_handlers[index];
-			}else{
-				list = &info.callback_handlers_negative[index];
-			}
+			auto list = (ptr->is_post() ? info.callback_handlers_post : info.callback_handlers).find(hit->second);
 			handler_ids.erase(hit);
-			return list->remove(ptr);
+			return list && list->remove(ptr);
 		}
 		return false;
 	}
 
-	bool invoke_callbacks(AMX *amx, int index, cell *retval)
+	bool invoke_callbacks(AMX *amx, int index, cell *retval, bool post, const std::vector<cell> *args)
 	{
 		amx::object obj;
 		auto &info = get_info(amx, obj);
-		event_list *list = nullptr;
-		if(index >= 0)
+		if(auto list = (post ? info.callback_handlers_post : info.callback_handlers).find(index))
 		{
-			auto &callback_handlers = info.callback_handlers;
-			if(static_cast<size_t>(index) < callback_handlers.size())
+			if(args)
 			{
-				list = &callback_handlers[index];
-			}
-		}else{
-			auto &callback_handlers_negative = info.callback_handlers_negative;
-			auto it = callback_handlers_negative.find(index);
-			if(it != callback_handlers_negative.end())
+				// custom stack arguments
+				amx::guard guard(amx);
+				amx->paramcount = 0;
+				for(auto it = args->rbegin(); it != args->rend(); it++)
+				{
+					amx_Push(amx, *it);
+				}
+				if(list->invoke(amx, retval))
+				{
+					return true;
+				}
+			}else if(list->invoke(amx, retval))
 			{
-				list = &it->second;
+				return true;
 			}
 		}
-		if(list)
+
+		if(post)
 		{
-			event_list::level_guard guard(*list);
-			auto size = list->size();
-			for(size_t i = 0; i < size; i++)
-			{
-				auto &handler = (*list)[i];
-				if(handler)
-				{
-					if(handler->invoke(amx, retval, reinterpret_cast<cell>(handler.get())))
-					{
-						return true;
-					}
-				}
-			}
+			return false;
 		}
 
 		int number;
 		amx_NumPublicsOrig(amx, &number);
-		index -= number;
+		int custom_index = index - number;
 
-		if(index >= 0 && static_cast<size_t>(index) < info.custom_callbacks.size())
+		if(custom_index >= 0 && static_cast<size_t>(custom_index) < info.custom_callbacks.size())
 		{
-			info.custom_callbacks[index].invoke(amx, retval);
+			std::vector<cell> post_args;
+			bool has_post = has_post_callbacks(amx, index);
+			if(has_post)
+			{
+				if(auto args = amx_GetArgs(amx))
+				{
+					post_args.assign(args, args + amx->paramcount);
+				}
+			}
+			info.custom_callbacks[custom_index].invoke(amx, retval);
+			if(has_post)
+			{
+				invoke_callbacks(amx, index, retval, true, &post_args);
+			}
 			return true;
 		}
 
 		return false;
+	}
+
+	bool has_post_callbacks(AMX *amx, int index)
+	{
+		amx::object obj;
+		auto list = get_info(amx, obj).callback_handlers_post.find(index);
+		return list && list->size() > 0;
 	}
 }
 
@@ -342,15 +397,11 @@ bool event_info::invoke(AMX *amx, cell *retval, cell id)
 	if(!handler_index(amx, index)) return false;
 
 	int params = amx->paramcount;
+	cell *stk = amx_GetArgs(amx);
 
-	if(params < 0)
+	if(!stk)
 	{
-		logprintf("[PawnPlus] Error: AMX parameter count is negative (%d).", params);
-		amx_RaiseError(amx, AMX_ERR_MEMACCESS);
-		return false;
-	}else if(params * sizeof(cell) > static_cast<ucell>(amx->stp - amx->stk))
-	{
-		logprintf("[PawnPlus] Error: AMX parameter count is out of range (%d).", params);
+		logprintf(params < 0 ? "[PawnPlus] Error: AMX parameter count is negative (%d)." : "[PawnPlus] Error: AMX parameter count is out of range (%d).", params);
 		amx_RaiseError(amx, AMX_ERR_MEMACCESS);
 		return false;
 	}
@@ -360,7 +411,6 @@ bool event_info::invoke(AMX *amx, cell *retval, cell id)
 	std::vector<cell> oldargs;
 	if(!(flags & 2))
 	{
-		cell *stk = reinterpret_cast<cell*>(amx_GetData(amx) + amx->stk);
 		oldargs = {stk, stk + params};
 	}
 
@@ -506,22 +556,16 @@ void events::name_length(AMX *amx, int &length)
 void callback_info::invoke(AMX *amx, cell *retval)
 {
 	int params = amx->paramcount;
+	cell *stk = amx_GetArgs(amx);
 
-	if(params < 0)
+	if(!stk)
 	{
-		logprintf("[PawnPlus] Error: AMX parameter count is negative (%d).", params);
-		amx_RaiseError(amx, AMX_ERR_MEMACCESS);
-		return;
-	}else if(params * sizeof(cell) > static_cast<ucell>(amx->stp - amx->stk))
-	{
-		logprintf("[PawnPlus] Error: AMX parameter count is out of range (%d).", params);
+		logprintf(params < 0 ? "[PawnPlus] Error: AMX parameter count is negative (%d)." : "[PawnPlus] Error: AMX parameter count is out of range (%d).", params);
 		amx_RaiseError(amx, AMX_ERR_MEMACCESS);
 		return;
 	}
 
 	amx->paramcount = 0;
-
-	cell *stk = reinterpret_cast<cell*>(amx_GetData(amx) + amx->stk);
 	amx->stk += params * sizeof(cell);
 
 	if(!action)
