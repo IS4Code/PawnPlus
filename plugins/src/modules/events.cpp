@@ -28,6 +28,11 @@ public:
 	{
 		return (flags & 16) != 0;
 	}
+
+	bool base_unhandled() const
+	{
+		return (flags & 32) != 0;
+	}
 };
 
 class callback_info
@@ -136,14 +141,14 @@ public:
 		handlers.push_back(std::move(obj));
 	}
 
-	bool invoke(AMX *amx, cell *retval)
+	bool invoke(AMX *amx, cell *retval, bool base_handled = false)
 	{
 		level_guard guard(*this);
 		auto size = handlers.size();
 		for(size_t i = 0; i < size; i++)
 		{
 			auto &handler = handlers[i];
-			if(handler)
+			if(handler && (!base_handled || handler->base_unhandled()))
 			{
 				if(handler->invoke(amx, retval, reinterpret_cast<cell>(handler.get())))
 				{
@@ -294,6 +299,7 @@ namespace events
 		auto &info = get_info(amx, obj);
 		if(auto list = (post ? info.callback_handlers_post : info.callback_handlers).find(index))
 		{
+			bool base_handled = post && retval && *retval != 0;
 			if(args)
 			{
 				// custom stack arguments
@@ -303,11 +309,11 @@ namespace events
 				{
 					amx_Push(amx, *it);
 				}
-				if(list->invoke(amx, retval))
+				if(list->invoke(amx, retval, base_handled))
 				{
 					return true;
 				}
-			}else if(list->invoke(amx, retval))
+			}else if(list->invoke(amx, retval, base_handled))
 			{
 				return true;
 			}
@@ -325,12 +331,18 @@ namespace events
 		if(custom_index >= 0 && static_cast<size_t>(custom_index) < info.custom_callbacks.size())
 		{
 			std::vector<cell> post_args;
+			cell post_retval = 0;
 			bool has_post = has_post_callbacks(amx, index);
 			if(has_post)
 			{
 				if(auto args = amx_GetArgs(amx))
 				{
 					post_args.assign(args, args + amx->paramcount);
+				}
+				if(!retval)
+				{
+					// result is needed
+					retval = &post_retval;
 				}
 			}
 			info.custom_callbacks[custom_index].invoke(amx, retval);

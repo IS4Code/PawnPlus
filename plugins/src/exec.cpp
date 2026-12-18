@@ -110,6 +110,7 @@ int AMXAPI amx_ExecContext(AMX *amx, cell *retval, int index, bool restore, amx:
 	int public_index = index;
 	bool post = false;
 	std::vector<cell> post_args;
+	cell post_retval = 0;
 
 	if(main_thread)
 	{
@@ -127,6 +128,11 @@ int AMXAPI amx_ExecContext(AMX *amx, cell *retval, int index, bool restore, amx:
 			if(auto args = amx_GetArgs(amx))
 			{
 				post_args.assign(args, args + amx->paramcount);
+			}
+			if(!retval)
+			{
+				// result is needed
+				retval = &post_retval;
 			}
 		}
 
