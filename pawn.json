@@ -1,5 +1,5 @@
 {
-    "user": "IllidanS4",
+    "user": "IS4Code",
     "repo": "PawnPlus",
     "include_path": "pawno/include",
     "dependencies": ["sampctl/samp-stdlib"],

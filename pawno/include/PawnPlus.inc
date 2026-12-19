@@ -1,5 +1,5 @@
-/** PawnPlus v1.5.3 by IS4 **/
-//github.com/IllidanS4/PawnPlus
+/** PawnPlus v1.6 by IS4 **/
+//github.com/IS4Code/PawnPlus
 
 #if defined _inc_PawnPlus
 #undef _inc_PawnPlus
@@ -14,7 +14,7 @@
 /*      Setup      */
 /*                 */
 
-const PP_VERSION = 0x153;
+const PP_VERSION = 0x160;
 
 #if defined PP_SYNTAX
 #define PP_SYNTAX_AMX_FORKED
