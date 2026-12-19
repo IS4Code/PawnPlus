@@ -302,7 +302,8 @@ namespace
 		int error = sigsetjmp(jmp, true);
 		if(error)
 		{
-			amx_LogicError(errors::unhandled_system_exception, error, sys_siglist[error], is_fatal(error) ? corrupted_error : "");
+			const char *description = strsignal(error);
+			amx_LogicError(errors::unhandled_system_exception, error, description ? description : "Unknown signal", is_fatal(error) ? corrupted_error : "");
 		}
 		signals_guard guard;
 		return native(amx, params);
