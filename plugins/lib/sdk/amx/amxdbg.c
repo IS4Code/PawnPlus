@@ -122,8 +122,10 @@ int AMXAPI dbg_LoadInfo(AMX_DBG *amxdbg, FILE *fp)
   amxdbg->linetbl = (AMX_DBG_LINE*)ptr;
   ptr += dbghdr.lines * sizeof(AMX_DBG_LINE);
 
-  /* detect dbghdr.lines overflow */
-  while ((line = (AMX_DBG_LINE *)ptr)
+  /* detect dbghdr.lines overflow; without one, ptr is at the first symbol, whose
+   * address may also be above the last line's, so the extra lines have to fit */
+  while ((size_t)((unsigned char *)amxdbg->hdr + dbghdr.size - ptr) > 65536 * sizeof(AMX_DBG_LINE)
+         && (line = (AMX_DBG_LINE *)ptr)
          && (cell)line->address > (cell)(line - 1)->address) {
     dbghdr.lines = -1;
     ptr += ((uint32_t)dbghdr.lines + 1) * sizeof(AMX_DBG_LINE);
