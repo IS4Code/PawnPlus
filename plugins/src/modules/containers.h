@@ -18,6 +18,7 @@
 #include <typeinfo>
 #include <functional>
 #include <iterator>
+#include <type_traits>
 
 template <class Type>
 class collection_base
@@ -330,25 +331,25 @@ public:
 namespace std
 {
 	template <>
-	inline void swap<list_t>(list_t &a, list_t &b) noexcept
+	inline void swap<list_t>(list_t &a, list_t &b) noexcept(std::is_nothrow_move_constructible<list_t>::value && std::is_nothrow_move_assignable<list_t>::value)
 	{
 		a.swap(b);
 	}
 
 	template <>
-	inline void swap<map_t>(map_t &a, map_t &b) noexcept
+	inline void swap<map_t>(map_t &a, map_t &b) noexcept(std::is_nothrow_move_constructible<map_t>::value && std::is_nothrow_move_assignable<map_t>::value)
 	{
 		a.swap(b);
 	}
 
 	template <>
-	inline void swap<linked_list_t>(linked_list_t &a, linked_list_t &b) noexcept
+	inline void swap<linked_list_t>(linked_list_t &a, linked_list_t &b) noexcept(std::is_nothrow_move_constructible<linked_list_t>::value && std::is_nothrow_move_assignable<linked_list_t>::value)
 	{
 		a.swap(b);
 	}
 
 	template <>
-	inline void swap<pool_t>(pool_t &a, pool_t &b) noexcept
+	inline void swap<pool_t>(pool_t &a, pool_t &b) noexcept(std::is_nothrow_move_constructible<pool_t>::value && std::is_nothrow_move_assignable<pool_t>::value)
 	{
 		a.swap(b);
 	}
