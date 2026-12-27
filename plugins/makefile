@@ -14,7 +14,7 @@ clean:
   
 static: GPP = g++ -D _GLIBCXX_USE_CXX11_ABI=0 -m32 -std=c++14 -Ilib -Isrc -fno-stack-protector -static-libgcc -static-libstdc++
 static: GCC = gcc -D _GLIBCXX_USE_CXX11_ABI=0 -m32 -Ilib -Isrc -fno-stack-protector -static-libgcc -static-libstdc++
-static: LINK = $(GPP) -Wl,-z,defs
+static: LINK = $(GPP) -Wl,-z,defs -Wl,--exclude-libs,ALL
 static: all
 
 PawnPlus: clean
