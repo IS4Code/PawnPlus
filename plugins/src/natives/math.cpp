@@ -15,7 +15,12 @@
 #include <math.h>
 #include <cmath>
 #include <ctime>
+#include <cerrno>
 #include <type_traits>
+
+#ifndef _WIN32
+#include <sys/random.h>
+#endif
 
 namespace Natives
 {
@@ -281,10 +286,36 @@ namespace Natives
 		return (ucell)params[1] >= (ucell)params[2];
 	}
 
+#ifndef _WIN32
+	static bool kernel_random(std::random_device::result_type &value)
+	{
+		for(;;)
+		{
+			if(getrandom(&value, sizeof(value), 0) == static_cast<ssize_t>(sizeof(value)))
+			{
+				return true;
+			}
+			if(errno != EINTR)
+			{
+				return false;
+			}
+		}
+	}
+#endif
+
 	static std::random_device::result_type default_seed()
 	{
+#ifdef _WIN32
 		static thread_local std::random_device random_device;
 		return random_device() ^ static_cast<std::random_device::result_type>(std::time(nullptr));
+#else
+		std::random_device::result_type seed;
+		if(!kernel_random(seed))
+		{
+			seed = static_cast<std::random_device::result_type>(std::time(nullptr));
+		}
+		return seed;
+#endif
 	}
 
 	namespace generators
@@ -305,9 +336,38 @@ namespace Natives
 			return engine;
 		}
 
-		static std::random_device &random_device()
+#ifdef _WIN32
+		typedef std::random_device random_device_type;
+#else
+		struct random_device_type
 		{
-			static thread_local std::random_device device;
+			typedef std::random_device::result_type result_type;
+
+			static constexpr result_type min()
+			{
+				return std::numeric_limits<result_type>::min();
+			}
+
+			static constexpr result_type max()
+			{
+				return std::numeric_limits<result_type>::max();
+			}
+
+			result_type operator()()
+			{
+				result_type value;
+				if(!kernel_random(value))
+				{
+					value = 0;
+				}
+				return value;
+			}
+		};
+#endif
+
+		static random_device_type &random_device()
+		{
+			static thread_local random_device_type device;
 			return device;
 		}
 	}
@@ -417,7 +477,7 @@ namespace Natives
 
 	struct rand_seeder
 	{
-		void operator()(std::random_device &g) const
+		void operator()(generators::random_device_type &g) const
 		{
 			amx_LogicError(errors::operation_not_supported, "generator");
 		}
